@@ -77,44 +77,70 @@ def parse_json(content: str):
     return None
 
 
+async def _attempt(model: str, system: str, user: str, timeout: float):
+    """One chat completion with one model; parsed JSON object or None (never raises)."""
+    body = {
+        "model": model,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "temperature": 0,
+        "max_tokens": config.LLM_MAX_TOKENS,
+    }
+    if config.LLM_JSON_MODE:
+        body["response_format"] = {"type": "json_object"}
+    body.update(config.LLM_EXTRA_BODY)
+    try:
+        async def _call():
+            async with _client(timeout) as c:
+                return await c.post(f"{config.LLM_BASE_URL}/chat/completions", headers=_headers(), json=body)
+
+        r = await asyncio.wait_for(_call(), timeout=timeout + 0.2)  # hard wall-clock cap
+        if r.status_code == 200:
+            return parse_json(r.json()["choices"][0]["message"]["content"])
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        pass
+    return None
+
+
 async def chat_json(system: str, user: str, deadline: float):
-    """One chat completion parsed as a JSON object, or None. Tries the main model, then fallbacks, within the deadline
-    (a monotonic timestamp)."""
+    """One answer parsed as a JSON object, or None. The main model starts first; the next backup model is started
+    (a) immediately when the previous attempt FAILED, or (b) after HEDGE_DELAY when it is merely SLOW. The first valid
+    result wins and the rest are cancelled. Everything stays inside `deadline` (a monotonic timestamp)."""
     if not available():
         return None
     try:
         await asyncio.wait_for(_semaphore().acquire(), timeout=1.5)
     except Exception:
         return None
+    pending, nxt, result = set(), 0, None
+    models = [config.LLM_MODEL] + config.LLM_FALLBACK_MODELS
     try:
-        for model in [config.LLM_MODEL] + config.LLM_FALLBACK_MODELS:
+        def launch() -> bool:
+            nonlocal nxt
             remaining = deadline - time.monotonic()
-            if remaining < 0.8:
-                return None
-            timeout = min(config.LLM_TIMEOUT, remaining)
-            body = {
-                "model": model,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                "temperature": 0,
-                "max_tokens": config.LLM_MAX_TOKENS,
-            }
-            if config.LLM_JSON_MODE:
-                body["response_format"] = {"type": "json_object"}
-            body.update(config.LLM_EXTRA_BODY)
-            try:
-                async def _call():
-                    async with _client(timeout) as c:
-                        return await c.post(f"{config.LLM_BASE_URL}/chat/completions", headers=_headers(), json=body)
+            if nxt >= len(models) or remaining < 0.8:
+                return False
+            pending.add(asyncio.ensure_future(_attempt(models[nxt], system, user, min(config.LLM_TIMEOUT, remaining))))
+            nxt += 1
+            return True
 
-                r = await asyncio.wait_for(_call(), timeout=timeout + 0.2)
-                if r.status_code == 200:
-                    msg = r.json()["choices"][0]["message"]["content"]
-                    parsed = parse_json(msg)
-                    if parsed is not None:
-                        return parsed
-                # 4xx/5xx/garbage: try the next model while time remains
-            except Exception:
-                pass
-        return None
+        if not launch():
+            return None
+        while pending:
+            wait = config.HEDGE_DELAY if nxt < len(models) else None
+            done, _ = await asyncio.wait(pending, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+            for d in done:
+                pending.discard(d)
+                if result is None and d.result() is not None:
+                    result = d.result()
+            if result is not None:
+                break
+            if not done or not pending:  # hedge timer fired, or every attempt so far failed
+                if not launch() and not pending:
+                    break
+        return result
     finally:
+        for t in pending:
+            t.cancel()
         _semaphore().release()

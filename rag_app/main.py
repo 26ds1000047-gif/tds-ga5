@@ -1,5 +1,6 @@
 """HTTP layer only: CORS, body parsing that never 4xx/5xx's a probe, and the /query route."""
 import json
+import time
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -59,6 +60,7 @@ async def _body(request: Request) -> dict:
 @app.post("/query")
 @app.post("/query/")
 async def query(request: Request):
+    t0 = time.monotonic()
     data = await _body(request)
     q = data.get("question")
     if q is None:
@@ -67,6 +69,14 @@ async def query(request: Request):
         res = await answer.run(q, data.get("top_k", 3))
     except Exception:
         res = dict(SAFE)
+    try:  # one greppable line per probe: "RAG_Q {...}" in the Vercel logs
+        print("RAG_Q " + json.dumps({
+            "q": q if isinstance(q, str) else repr(q), "k": data.get("top_k"), "keys": sorted(data.keys()),
+            "path": answer.PATH.get(), "ans": res.get("answer"), "src": res.get("sources"), "sc": res.get("scores"),
+            "conf": res.get("confidence"), "ms": int((time.monotonic() - t0) * 1000),
+        }, ensure_ascii=False)[:3000], flush=True)
+    except Exception:
+        pass
     return JSONResponse(res, headers={"Cache-Control": "no-store", "X-RAG-Path": answer.PATH.get()})
 
 

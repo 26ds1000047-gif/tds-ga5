@@ -176,6 +176,44 @@ async def main():
         check(f"{label}: falls back to extractive", valid_shape(j) and j["answer"] and "1000ms" in j["answer"], j)
         check(f"{label}: under 8 s ({dt:.1f}s)", dt < 8.0)
 
+    # hedging: main model hangs, backup model answers quickly -> total well under the main model's timeout
+    answer._cache.clear()
+    config.LLM_TIMEOUT, config.HEDGE_DELAY = 3.0, 0.3
+    seen = []
+
+    async def hedge_handler(request: httpx.Request):
+        body = json.loads(request.content)
+        seen.append(body["model"])
+        if body["model"] == config.LLM_MODEL:
+            await asyncio.sleep(5)
+        ok = {"answerable": True, "answer": "The OSPF dead interval is 1000ms.", "evidence": [39]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ok)}}]})
+
+    llm.TRANSPORT = httpx.MockTransport(hedge_handler)
+    t = time.monotonic()
+    j = (await post(client, "What is the OSPF dead interval?")).json()
+    dt = time.monotonic() - t
+    check(f"hedge: backup model wins fast ({dt:.2f}s)", valid_shape(j) and "1000ms" in j["answer"] and dt < 1.5 and len(seen) == 2, (seen, j))
+    # failing main model -> backup started immediately (no hedge wait)
+    answer._cache.clear()
+    config.HEDGE_DELAY = 5.0
+    seen.clear()
+
+    async def fail_handler(request: httpx.Request):
+        body = json.loads(request.content)
+        seen.append(body["model"])
+        if body["model"] == config.LLM_MODEL:
+            return httpx.Response(429, json={"error": "rate"})
+        ok = {"answerable": True, "answer": "The OSPF dead interval is 1000ms.", "evidence": [39]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ok)}}]})
+
+    llm.TRANSPORT = httpx.MockTransport(fail_handler)
+    t = time.monotonic()
+    j = (await post(client, "What is the OSPF dead interval?")).json()
+    dt = time.monotonic() - t
+    check(f"429 on main: backup used immediately ({dt:.2f}s)", valid_shape(j) and "1000ms" in j["answer"] and dt < 1.0 and len(seen) == 2, (seen, j))
+    config.LLM_TIMEOUT, config.HEDGE_DELAY = 1.0, 1.6
+
     # dense vectors: query vector close to passage 5 must pull passage 5 up and keep scores valid
     dim = 8
     vecs = []

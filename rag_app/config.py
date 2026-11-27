@@ -29,7 +29,8 @@ EMBED_ENABLED = _bool("EMBED_ENABLED", True)
 # --- Time budget (the grader allows 8 s per request) -------------------------
 DEADLINE_SECONDS = float(_env("DEADLINE_SECONDS", "5.6"))
 EMBED_TIMEOUT = float(_env("EMBED_TIMEOUT", "2.0"))
-LLM_TIMEOUT = float(_env("LLM_TIMEOUT", "3.4"))
+LLM_TIMEOUT = float(_env("LLM_TIMEOUT", "3.0"))
+HEDGE_DELAY = float(_env("HEDGE_DELAY", "1.6"))  # start the backup model if the first has not answered by then
 LLM_CONCURRENCY = int(_env("LLM_CONCURRENCY", "16"))  # simultaneous model calls per instance
 
 # --- Retrieval / decision knobs (tune against the grader's feedback) ---------
