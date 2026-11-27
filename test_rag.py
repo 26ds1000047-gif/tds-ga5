@@ -282,6 +282,12 @@ async def main():
     llm.TRANSPORT, _ = make_fake(lambda q, p: {"answerable": True, "answer": "The leader sends 100ms heartbeats.", "evidence": [0]})
     j = (await post(client, "What is the duration between periodic keepalive signals transmitted by the cluster coordinator to prevent election triggers among subordinate replicas?")).json()
     check("evidence passage is promoted to sources[0] with a high score", valid_shape(j) and j["sources"][0] == 0 and j["scores"][0] >= 0.85, j)
+    # evidence cited as strings ("P0", "[P0]"): still promoted; no usable evidence: inferred from the answer text
+    for ev in (["P0"], ["[P0]"], "0", [], ["nonsense"]):
+        answer._cache.clear()
+        llm.TRANSPORT, _ = make_fake(lambda q, p, ev=ev: {"answerable": True, "answer": "The leader sends 100ms heartbeats to prevent follower election timeouts.", "evidence": ev})
+        j = (await post(client, "What is the duration between periodic keepalive signals transmitted by the cluster coordinator to prevent election triggers among subordinate replicas?")).json()
+        check(f"evidence {ev!r} -> passage 0 first", valid_shape(j) and j["sources"][0] == 0 and j["scores"][0] >= 0.85, j)
     # all models rate-limited -> deterministic path still answers a clear question and abstains on an unrelated one
     answer._cache.clear()
     llm.TRANSPORT, _ = make_fake(lambda q, p: ("status", 429))
