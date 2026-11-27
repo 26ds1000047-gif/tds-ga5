@@ -73,7 +73,7 @@ async def query(request: Request):
         print("RAG_Q " + json.dumps({
             "q": q if isinstance(q, str) else repr(q), "k": data.get("top_k"), "keys": sorted(data.keys()),
             "path": answer.PATH.get(), "ans": res.get("answer"), "src": res.get("sources"), "sc": res.get("scores"),
-            "conf": res.get("confidence"), "ms": int((time.monotonic() - t0) * 1000),
+            "conf": res.get("confidence"), "hits": answer.DEBUG.get(), "ms": int((time.monotonic() - t0) * 1000),
         }, ensure_ascii=False)[:3000], flush=True)
     except Exception:
         pass

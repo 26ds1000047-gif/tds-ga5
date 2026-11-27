@@ -21,7 +21,12 @@ def _client(timeout: float) -> httpx.AsyncClient:
 
 
 def available() -> bool:
-    return bool(config.LLM_API_KEY) and config.LLM_ENABLED
+    """A chat model can be reached (primary or secondary provider)."""
+    return (bool(config.LLM_API_KEY) or bool(config.LLM2_API_KEY and config.LLM2_MODEL and config.LLM2_BASE_URL)) and config.LLM_ENABLED
+
+
+def embed_available() -> bool:
+    return bool(config.LLM_API_KEY) and config.LLM_ENABLED and config.EMBED_ENABLED
 
 
 def _semaphore():
@@ -32,13 +37,13 @@ def _semaphore():
     return _sem
 
 
-def _headers():
-    return {"Authorization": f"Bearer {config.LLM_API_KEY}", "Content-Type": "application/json"}
+def _headers(key: str = ""):
+    return {"Authorization": f"Bearer {key or config.LLM_API_KEY}", "Content-Type": "application/json"}
 
 
 async def embed(text_: str, model: str, dimensions: int, timeout: float):
     """Embedding vector for one query string, or None on any failure."""
-    if not (available() and config.EMBED_ENABLED and model):
+    if not (embed_available() and model):
         return None
     body = {"model": model, "input": text_}
     if dimensions:
@@ -77,8 +82,9 @@ def parse_json(content: str):
     return None
 
 
-async def _attempt(model: str, system: str, user: str, timeout: float):
-    """One chat completion with one model; parsed JSON object or None (never raises)."""
+async def _attempt(prov: tuple, system: str, user: str, timeout: float):
+    """One chat completion with one (base_url, key, model, extra_body) provider entry; parsed JSON object or None."""
+    base, key, model, extra = prov
     body = {
         "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -87,19 +93,20 @@ async def _attempt(model: str, system: str, user: str, timeout: float):
     }
     if config.LLM_JSON_MODE:
         body["response_format"] = {"type": "json_object"}
-    body.update(config.LLM_EXTRA_BODY)
+    body.update(extra)
     try:
         async def _call():
             async with _client(timeout) as c:
-                return await c.post(f"{config.LLM_BASE_URL}/chat/completions", headers=_headers(), json=body)
+                return await c.post(f"{base}/chat/completions", headers=_headers(key), json=body)
 
         r = await asyncio.wait_for(_call(), timeout=timeout + 0.2)  # hard wall-clock cap
         if r.status_code == 200:
             return parse_json(r.json()["choices"][0]["message"]["content"])
+        print(f"LLM_FAIL {model} status={r.status_code}", flush=True)
     except asyncio.CancelledError:
         raise
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001
+        print(f"LLM_FAIL {model} {type(e).__name__}", flush=True)
     return None
 
 
@@ -114,7 +121,12 @@ async def chat_json(system: str, user: str, deadline: float):
     except Exception:
         return None
     pending, nxt, result = set(), 0, None
-    models = [config.LLM_MODEL] + config.LLM_FALLBACK_MODELS
+    provs = []
+    if config.LLM_API_KEY:
+        provs = [(config.LLM_BASE_URL, config.LLM_API_KEY, m, config.LLM_EXTRA_BODY) for m in [config.LLM_MODEL] + config.LLM_FALLBACK_MODELS]
+    if config.LLM2_API_KEY and config.LLM2_MODEL and config.LLM2_BASE_URL:
+        provs.append((config.LLM2_BASE_URL, config.LLM2_API_KEY, config.LLM2_MODEL, config.LLM2_EXTRA_BODY))
+    models = provs
     try:
         def launch() -> bool:
             nonlocal nxt

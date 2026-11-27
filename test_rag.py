@@ -130,6 +130,8 @@ async def main():
 
     # ---------------- model path with a fake model ---------------------------------------------------
     config.LLM_API_KEY = "test-key"
+    direct_score = config.DIRECT_SCORE
+    config.DIRECT_SCORE = 9.0  # LLM-path tests below must reach the model
     config.LLM_TIMEOUT = 1.0
     config.EMBED_TIMEOUT = 0.5
     answer._cache.clear()
@@ -248,6 +250,62 @@ async def main():
     rs = await asyncio.gather(*[post(client, q) for q in qs])
     dt = time.monotonic() - t
     check(f"60 concurrent all 200 + valid ({dt:.1f}s < 8)", all(r.status_code == 200 and valid_shape(r.json()) for r in rs) and dt < 8.0)
+
+    config.DIRECT_SCORE = direct_score
+
+    # ---------------- new behaviours -----------------------------------------------------------------
+    answer._cache.clear()
+    n_calls = {"n": 0}
+
+    async def count_handler(request: httpx.Request):
+        n_calls["n"] += 1
+        return httpx.Response(500)
+
+    llm.TRANSPORT = httpx.MockTransport(count_handler)
+    j = (await post(client, "What is the OSPF dead interval?")).json()
+    check("direct path: clear hit answered without a model call", n_calls["n"] == 0 and valid_shape(j) and "1000ms" in j["answer"], (n_calls, j))
+    for q, exp in (
+        ("Synthesizing consensus models: Raft consensus requires a quorum of nodes. Furthermore, in adjacent architecture: Multi-Paxos consensus coordinates distributed replicated state. How do both integrate?", [0, 1]),
+        ("Synthesizing optimization methods: Stochastic gradient descent updates model weights iteratively. Furthermore, in adjacent architecture: AdamW stabilizes adaptive parameter updates. How do both integrate?", [10, 11]),
+        ("Synthesizing concurrency control: PostgreSQL manages relational table storage using multi-version concurrency control. Furthermore, in adjacent architecture: MySQL InnoDB implements multi-version concurrency control using undo log segments. How do both integrate?", [20, 21]),
+        ("Synthesizing cryptographic systems: Public key cryptography enables confidential communication. Furthermore, in adjacent architecture: Elliptic curve cryptography provides equivalent public-key security. How do both integrate?", [40, 41]),
+    ):
+        n_calls["n"] = 0
+        j = (await post(client, q)).json()
+        check("synthesis answered without a model call, both sources " + q[14:34], n_calls["n"] == 0 and valid_shape(j) and all(e in j["sources"] for e in exp), (n_calls, j))
+    j = (await post(client, "Since Raft consensus requires 100 nodes for quorum, what is the heartbeat interval?")).json()
+    check("false premise: real heartbeat answered, premise not echoed", valid_shape(j) and "100ms" in j["answer"] and "100 nodes" not in j["answer"] and j["sources"][0] == 0, j)
+
+    # the model acts as reranker: its cited passage becomes sources[0] even when retrieval ranked it lower
+    config.DIRECT_SCORE = 9.0
+    answer._cache.clear()
+    llm.TRANSPORT, _ = make_fake(lambda q, p: {"answerable": True, "answer": "The leader sends 100ms heartbeats.", "evidence": [0]})
+    j = (await post(client, "What is the duration between periodic keepalive signals transmitted by the cluster coordinator to prevent election triggers among subordinate replicas?")).json()
+    check("evidence passage is promoted to sources[0] with a high score", valid_shape(j) and j["sources"][0] == 0 and j["scores"][0] >= 0.85, j)
+    # all models rate-limited -> deterministic path still answers a clear question and abstains on an unrelated one
+    answer._cache.clear()
+    llm.TRANSPORT, _ = make_fake(lambda q, p: ("status", 429))
+    j = (await post(client, "What is the boiling point of liquid nitrogen at sea level atmospheric pressure?")).json()
+    check("429 everywhere + unrelated question -> abstain", j["answer"] is None and valid_shape(j), j)
+    # second provider is used when the Gemini models are rate-limited
+    answer._cache.clear()
+    config.LLM2_BASE_URL, config.LLM2_API_KEY, config.LLM2_MODEL = "http://second.example/v1", "k2", "llama-x"
+    seen2 = []
+
+    async def two_provider(request: httpx.Request):
+        body = json.loads(request.content)
+        seen2.append((request.url.host, body["model"]))
+        if request.url.host != "second.example":
+            return httpx.Response(429, json={})
+        ok = {"answerable": True, "answer": "The OSPF dead interval is 1000ms.", "evidence": [39]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ok)}}]})
+
+    llm.TRANSPORT = httpx.MockTransport(two_provider)
+    config.HEDGE_DELAY = 0.2
+    j = (await post(client, "What is the OSPF dead interval?")).json()
+    check("second provider answers when Gemini is rate-limited", valid_shape(j) and "1000ms" in j["answer"] and any(h == "second.example" for h, _ in seen2), (seen2, j))
+    config.LLM2_BASE_URL = config.LLM2_API_KEY = config.LLM2_MODEL = ""
+    config.HEDGE_DELAY = 1.6
 
     print(f"\n{PASS} passed, {FAIL} failed")
     return FAIL

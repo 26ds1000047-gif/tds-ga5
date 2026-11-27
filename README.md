@@ -31,6 +31,9 @@ If the model or embeddings are down, `/query` still answers from lexical retriev
    ```
    `/health` shows `"dense": true` once the embeddings are deployed and `"llm": true` once the key is set.
 
+Optional second model provider (a separate free quota, used when Gemini returns 429): set `LLM2_BASE_URL`, `LLM2_API_KEY`, `LLM2_MODEL`
+(for example Groq: `https://api.groq.com/openai/v1` and a Llama model name from your Groq console).
+
 Submit `https://<project>.vercel.app/query`. Turn off Vercel Deployment Protection (Settings -> Deployment Protection) so the grader is not blocked.
 
 ## Local tests (free, no key, no network)
