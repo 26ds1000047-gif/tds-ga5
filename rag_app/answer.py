@@ -237,6 +237,13 @@ async def run(question, top_k) -> dict:
         ans, ev = extractive_answer(core, hits, index)
         return finish("direct", _shape(hits, k, ev, ans))
 
+    # a question that opens with a planted premise ("Given that X has 128 blocks, what is the base learning rate?"): small models
+    # tend to abstain because the premise contradicts the passage. With one clear matching passage, answer the REAL question
+    # (premise removed) from that passage; the premise is never repeated.
+    if premise and top.score >= config.PREMISE_SCORE and top.score - second.score >= config.PREMISE_MARGIN and (qvec is None or top.dense >= 0.7):
+        ans, ev = extractive_answer(core, hits, index)
+        return finish("premise", _shape(hits, k, ev, ans))
+
     ctx = hits[: max(config.CTX_PASSAGES, k)][:10]
     ctx_text = " ".join(index.passages[h.idx] for h in ctx)
     answer, evidence, used_llm = None, [], False

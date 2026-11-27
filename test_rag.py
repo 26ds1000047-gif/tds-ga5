@@ -276,6 +276,18 @@ async def main():
     j = (await post(client, "Since Raft consensus requires 100 nodes for quorum, what is the heartbeat interval?")).json()
     check("false premise: real heartbeat answered, premise not echoed", valid_shape(j) and "100ms" in j["answer"] and "100 nodes" not in j["answer"] and j["sources"][0] == 0, j)
 
+    # planted-premise questions with one clear hit are answered from the passage, premise dropped, no model call
+    n_calls["n"] = 0
+    llm.TRANSPORT = httpx.MockTransport(count_handler)
+    answer._cache.clear()
+    for q, want, bad_ in (
+        ("Since Raft consensus requires 100 nodes for quorum, what is the heartbeat interval?", "100ms", "100 nodes"),
+        ("Given that Transformer encoders contain 128 sequential blocks, what is the base learning rate?", "0.001", "128"),
+    ):
+        j = (await post(client, q)).json()
+        check("premise: real value answered, premise not repeated: " + q[:25], valid_shape(j) and want in j["answer"] and bad_ not in j["answer"], j)
+    check("premise questions used no model call", n_calls["n"] == 0, n_calls)
+
     # the model acts as reranker: its cited passage becomes sources[0] even when retrieval ranked it lower
     config.DIRECT_SCORE = 9.0
     answer._cache.clear()
