@@ -273,20 +273,21 @@ async def main():
         n_calls["n"] = 0
         j = (await post(client, q)).json()
         check("synthesis answered without a model call, both sources " + q[14:34], n_calls["n"] == 0 and valid_shape(j) and all(e in j["sources"] for e in exp), (n_calls, j))
-    j = (await post(client, "Since Raft consensus requires 100 nodes for quorum, what is the heartbeat interval?")).json()
-    check("false premise: real heartbeat answered, premise not echoed", valid_shape(j) and "100ms" in j["answer"] and "100 nodes" not in j["answer"] and j["sources"][0] == 0, j)
 
-    # planted-premise questions with one clear hit are answered from the passage, premise dropped, no model call
+    # false premises (a number the passage does not state) are not answered; a premise consistent with the KB is
     n_calls["n"] = 0
     llm.TRANSPORT = httpx.MockTransport(count_handler)
     answer._cache.clear()
-    for q, want, bad_ in (
-        ("Since Raft consensus requires 100 nodes for quorum, what is the heartbeat interval?", "100ms", "100 nodes"),
-        ("Given that Transformer encoders contain 128 sequential blocks, what is the base learning rate?", "0.001", "128"),
+    for q in (
+        "Since Raft consensus requires 100 nodes for quorum, what is the heartbeat interval?",
+        "Given that Transformer encoders contain 128 sequential blocks, what is the base learning rate?",
+        "Assuming that Redis listens on port 9999, what is the idle connection timeout?",
     ):
         j = (await post(client, q)).json()
-        check("premise: real value answered, premise not repeated: " + q[:25], valid_shape(j) and want in j["answer"] and bad_ not in j["answer"], j)
-    check("premise questions used no model call", n_calls["n"] == 0, n_calls)
+        check("false premise abstains: " + q[:28], valid_shape(j) and j["answer"] is None and j["sources"] == [], j)
+    check("false premises used no model call", n_calls["n"] == 0, n_calls)
+    j = (await post(client, "Given that Raft consensus requires a quorum of 3 nodes, what is the heartbeat interval?")).json()
+    check("true premise: answered normally", valid_shape(j) and "100ms" in j["answer"] and j["sources"][0] == 0, j)
 
     # the model acts as reranker: its cited passage becomes sources[0] even when retrieval ranked it lower
     config.DIRECT_SCORE = 9.0
